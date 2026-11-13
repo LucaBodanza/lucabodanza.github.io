@@ -147,7 +147,9 @@ h3 { font-size: 1.125rem; font-weight: 600; letter-spacing: -.02em; line-height:
 .hero__in { position: relative; z-index: 1; flex: 1; display: flex; flex-direction: column; }
 .hero__meta { align-items: start; font-size: .75rem; line-height: 1.4; letter-spacing: .01em; row-gap: 4px; }
 .hero__meta > *:nth-child(2), .hero__meta > *:nth-child(3) { color: var(--muted); }
-.hero__scroll { margin-block: auto; padding-block: 48px; text-align: center; font-size: .75rem; color: var(--muted); }
+.hero__mid { margin-block: auto; padding-block: 24px; display: flex; flex-direction: column; align-items: center; }
+.hero__pix { width: 100%; }                                      /* altezza decisa da main.js (righe della parola × passo del reticolo) */
+.hero__scroll { margin: 0; padding-top: 26px; text-align: center; font-size: .75rem; color: var(--muted); }
 .hero__word {
   display: block; margin-top: auto; padding-bottom: 0; font-family: var(--display); font-size: 15vw; font-weight: 700; line-height: .78;
   letter-spacing: -.07em; white-space: nowrap; user-select: none; transform: translateY(7%);

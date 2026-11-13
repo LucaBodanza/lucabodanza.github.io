@@ -24,34 +24,127 @@
   };
   fitWord(); addEventListener('resize', fitWord); document.fonts?.ready.then(fitWord);
 
-  const cv = $('.hero__dots'), ctx = cv.getContext('2d');
-  let W = 0, H = 0, dpr = 1, mx = -9999, my = -9999, heroVisible = true, drawing = false;
-  const GAP = 36;
-  const sizeCanvas = () => {
-    dpr = Math.min(devicePixelRatio || 1, 2); W = cv.clientWidth; H = cv.clientHeight;
-    cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); draw();
+  /* Punti dell'hero. Un reticolo di puntini; alcuni, più grandi e luminosi, compongono la parola "Portfolio" in stile pixel
+     (font a matrice, in grassetto: tratti da 2 punti). All'ingresso i punti partono sparsi e si "costruiscono" nella scritta,
+     lettera dopo lettera. Il cursore fa da torcia: i punti vicini si scostano, si ingrandiscono e virano al rosso.
+     A riposo non gira nessuna animazione: il ciclo parte solo durante la costruzione o col mouse sull'hero,
+     e si ferma quando l'hero esce dallo schermo. */
+  const PIXWORD = 'Portfolio';
+  const PIX = {                                              // glifi base: 7 righe × 5 colonne, "#" = punto acceso
+    P: ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'],
+    o: ['.....', '.....', '.###.', '#...#', '#...#', '#...#', '.###.'],
+    r: ['.....', '.....', '#.##.', '##..#', '#....', '#....', '#....'],
+    t: ['.#...', '.#...', '####.', '.#...', '.#...', '.#..#', '..##.'],
+    f: ['..##.', '.#..#', '.#...', '####.', '.#...', '.#...', '.#...'],
+    l: ['.##..', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+    i: ['..#..', '.....', '.##..', '..#..', '..#..', '..#..', '.###.'],
   };
-  const draw = () => {                                      // griglia di punti che si allontana dal cursore
+  const embolden = g => {                                    // grassetto: ogni punto diventa un quadrato 2×2 → tratti da 2 punti, glifo 6×8
+    const out = Array.from({ length: g.length + 1 }, () => Array(g[0].length + 1).fill('.'));
+    g.forEach((row, y) => [...row].forEach((c, x) => { if (c === '#') out[y][x] = out[y][x + 1] = out[y + 1][x] = out[y + 1][x + 1] = '#'; }));
+    return out.map(r => r.join(''));
+  };
+  const BOLD = Object.fromEntries(Object.entries(PIX).map(([k, g]) => [k, embolden(g)]));
+  const GW = 6, GH = 8, ADV = GW + 1, LINE = GH + 2;         // larghezza e altezza del glifo, passo tra le lettere, passo tra le righe (in punti del reticolo)
+  const BUILD_MS = 2400;                                     // durata della costruzione
+  const cv = $('.hero__dots'), ctx = cv.getContext('2d'), heroEl = $('.hero'), pixEl = $('.hero__pix');
+  const TAU = 6.2832, R = 190, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), mix = (a, b, t) => a + (b - a) * t;
+  const easeBack = t => { const c = 1.70158; return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2; };      // il punto "salta" un po' oltre la misura e si assesta
+  let W = 0, H = 0, dpr = 1, GAP = 24, ox = 0, oy = 0, cols = 0, rows = 0;
+  let mask = new Uint8Array(0), pix = [];                    // mask: 1 dove il punto del reticolo fa parte della parola · pix: i punti della parola
+  let tx = 0, ty = 0, mx = 0, my = 0, pw = 0, lit = false;   // torcia: bersaglio, posizione con inerzia, intensità, acceso/spento
+  let intro = reduceMotion ? 1 : 0, introT0 = 0, heroVisible = true, raf = 0;
+
+  const draw = () => {
     ctx.clearRect(0, 0, W, H);
-    const rgb = root.dataset.theme === 'light' ? '12,12,13' : '243,242,237';
-    for (let x = GAP / 2; x < W; x += GAP) for (let y = GAP / 2; y < H; y += GAP) {
-      const dx = x - mx, dy = y - my, d = Math.hypot(dx, dy), k = Math.max(0, 1 - d / 170);
-      const px = x + (d ? dx / d : 0) * k * 26, py = y + (d ? dy / d : 0) * k * 26;
-      ctx.fillStyle = `rgba(${rgb},${.16 + k * .55})`;
-      ctx.beginPath(); ctx.arc(px, py, 1 + k * 2.2, 0, 6.2832); ctx.fill();
+    const c = root.dataset.theme === 'light' ? [12, 12, 13] : [243, 242, 237], ink = c.join(',');
+    const r0 = Math.max(.9, GAP * .045), rw = GAP * .29, push = GAP * 1.1, R2 = R * R, on = pw > .001;
+    const near = [], solo = [];                              // punti dentro il raggio della torcia / punti della parola in animazione: si disegnano uno a uno
+    ctx.fillStyle = `rgba(${ink},.16)`; ctx.beginPath();     // gli altri, in un solo tracciato
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      if (intro >= 1 && mask[j * cols + i]) continue;        // a parola finita il punto grande copre quello del reticolo; durante la costruzione le caselle restano visibili, ancora vuote
+      const x = ox + i * GAP, y = oy + j * GAP;
+      if (on) { const dx = x - mx, dy = y - my; if (dx * dx + dy * dy < R2) { near.push(x, y); continue; } }
+      ctx.moveTo(x + r0, y); ctx.arc(x, y, r0, 0, TAU);
+    }
+    ctx.fill();
+    for (let n = 0; n < near.length; n += 2) {
+      const x = near[n], y = near[n + 1], dx = x - mx, dy = y - my, d = Math.hypot(dx, dy), k = (1 - d / R) * pw, t = clamp(k * 2 - 1, 0, 1);
+      ctx.fillStyle = `rgba(${mix(c[0], 238, t) | 0},${mix(c[1], 49, t) | 0},${mix(c[2], 36, t) | 0},${.16 + k * .6})`;
+      ctx.beginPath(); ctx.arc(x + (d ? dx / d : 0) * k * push, y + (d ? dy / d : 0) * k * push, r0 + k * GAP * .09, 0, TAU); ctx.fill();
+    }
+    ctx.fillStyle = `rgba(${ink},1)`; ctx.beginPath();       // la parola: i punti già al loro posto e lontani dalla torcia in un solo tracciato
+    for (const p of pix) {
+      const u = intro >= 1 ? 1 : clamp((intro - p.t0) / .4, 0, 1);      // avanzamento di questo punto: 0 = non è ancora partito, 1 = è al suo posto
+      if (u === 0) continue;
+      const e = 1 - (1 - u) ** 4;                            // arriva veloce e frena dolce
+      let px = p.x + p.sx * (1 - e), py = p.y + p.sy * (1 - e), k = 0;
+      if (on) { const dx = px - mx, dy = py - my, d2 = dx * dx + dy * dy; if (d2 < R2) { const d = Math.sqrt(d2); k = (1 - d / R) * pw; px += (d ? dx / d : 0) * k * push * .7; py += (d ? dy / d : 0) * k * push * .7; } }
+      if (u >= 1 && !k) { ctx.moveTo(px + rw, py); ctx.arc(px, py, rw, 0, TAU); }
+      else solo.push(px, py, u, k);
+    }
+    ctx.fill();
+    for (let n = 0; n < solo.length; n += 4) {
+      const x = solo[n], y = solo[n + 1], u = solo[n + 2], k = solo[n + 3], t = clamp(k * 2 - 1, 0, 1);
+      ctx.fillStyle = `rgba(${mix(c[0], 238, t) | 0},${mix(c[1], 49, t) | 0},${mix(c[2], 36, t) | 0},${mix(.1, 1, clamp(u * 2.2, 0, 1))})`;
+      ctx.beginPath(); ctx.arc(x, y, Math.max(.5, mix(r0, rw, easeBack(u))) * (1 + k * .25), 0, TAU); ctx.fill();
     }
   };
-  const loop = () => { draw(); drawing = heroVisible && (mx > -9000); if (drawing) requestAnimationFrame(loop); };
-  sizeCanvas(); addEventListener('resize', sizeCanvas);
-  if (!reduceMotion && matchMedia('(hover: hover)').matches) {
-    $('.hero').addEventListener('pointermove', e => {
-      const r = cv.getBoundingClientRect(); mx = e.clientX - r.left; my = e.clientY - r.top;
-      if (!drawing) { drawing = true; requestAnimationFrame(loop); }
+
+  const layout = () => {                                     // misura l'hero, sceglie il passo del reticolo e dispone la parola
+    W = heroEl.clientWidth;
+    const two = W < 1080, lines = two ? [PIXWORD.slice(0, 4), PIXWORD.slice(4)] : [PIXWORD];     // schermi stretti: "Port" e "folio" su due righe
+    const width = s => [...s].length * ADV - 1, wc = Math.max(...lines.map(width));
+    GAP = two ? clamp(Math.floor(W * .88 / wc), 9, 20) : clamp(Math.round(W * .0135), 14, 30);
+    pixEl.style.height = `${(lines.length * GH + (lines.length - 1) * (LINE - GH)) * GAP}px`;
+    const hr = heroEl.getBoundingClientRect(), pr = pixEl.getBoundingClientRect();
+    H = heroEl.clientHeight; dpr = Math.min(devicePixelRatio || 1, 2);
+    cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cols = Math.floor(W / GAP); rows = Math.floor(H / GAP); ox = (W - (cols - 1) * GAP) / 2; oy = GAP / 2;
+    mask = new Uint8Array(cols * rows); pix = [];
+    const j0 = Math.round((pr.top - hr.top - oy) / GAP);     // la parola sta sulle righe del reticolo, nello spazio riservato
+    let n = 0;                                               // n = numero d'ordine della lettera (0..8), conta anche sulla seconda riga
+    lines.forEach((line, li) => {
+      const i0 = Math.round((cols - width(line)) / 2);
+      [...line].forEach((ch, ci) => {
+        (BOLD[ch] || []).forEach((row, y) => [...row].forEach((cell, x) => {
+          const i = i0 + ci * ADV + x, j = j0 + li * LINE + y;
+          if (cell !== '#' || i < 0 || i >= cols || j < 0 || j >= rows) return;
+          mask[j * cols + i] = 1;
+          const r = Math.random(), a = Math.random() * TAU, d = (5 + Math.random() * 15) * GAP;       // ogni punto parte da un posto a caso, a 5–20 passi dalla sua casella
+          pix.push({ x: ox + i * GAP, y: oy + j * GAP, sx: Math.cos(a) * d, sy: Math.sin(a) * d, t0: n / (PIXWORD.length - 1) * .45 + r * .15 });   // t0 = quando parte: una lettera dopo l'altra, con un po' di caos
+        }));
+        n++;
+      });
     });
-    $('.hero').addEventListener('pointerleave', () => { mx = my = -9999; draw(); });
-    new IntersectionObserver(([en]) => { heroVisible = en.isIntersecting; }).observe($('.hero'));
-  }
+    draw();
+  };
+
+  const tick = ts => {
+    raf = 0;
+    if (introT0) { intro = clamp((ts - introT0) / BUILD_MS, 0, 1); if (intro >= 1) introT0 = 0; }
+    mx += (tx - mx) * .22; my += (ty - my) * .22; pw += ((lit ? 1 : 0) - pw) * .14; if (!lit && pw < .01) pw = 0;
+    draw();
+    if (heroVisible && (introT0 || lit || pw)) raf = requestAnimationFrame(tick);
+  };
+  const wake = () => { if (!raf && heroVisible) raf = requestAnimationFrame(tick); };
+
+  layout(); new ResizeObserver(layout).observe(heroEl); document.fonts?.ready.then(layout);
+  new IntersectionObserver(([en]) => { heroVisible = en.isIntersecting; if (heroVisible) wake(); }).observe(heroEl);
   new MutationObserver(draw).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  if (!reduceMotion) {
+    let started = false;                                     // la parola si accende quando il sipario ha finito di alzarsi (evento di common.js); se non arriva, parte comunque
+    const startIntro = () => { if (started) return; started = true; introT0 = performance.now(); wake(); };
+    if (window.__revealed) startIntro(); else { document.addEventListener('page:revealed', startIntro, { once: true }); setTimeout(startIntro, 4500); }
+    if (matchMedia('(hover: hover)').matches) {
+      heroEl.addEventListener('pointermove', e => {
+        const r = cv.getBoundingClientRect(); tx = e.clientX - r.left; ty = e.clientY - r.top;
+        if (!lit) { lit = true; if (pw < .02) { mx = tx; my = ty; } }
+        wake();
+      });
+      heroEl.addEventListener('pointerleave', () => { lit = false; wake(); });
+    }
+  }
 
   /* 2. NASTRO E NUMERI -------------------------------------------------------------------------- */
   const words = ['Brand identity', 'Cataloghi tecnici', 'Packaging', 'Piattaforme web', 'Social & ADV', 'Cover art', 'Streetwear', 'Loghi', 'Editoria'];

@@ -26,8 +26,11 @@
 
 /* Lightbox */
 .lightbox {
-  width: min(92vw, 1100px); max-width: none; max-height: 92vh; padding: 12px;
+  width: min(92vw, 1100px); max-width: none; max-height: 92vh; max-height: 92dvh; padding: 12px;
   border-radius: var(--r-l); color: var(--ink); overflow: visible;
+  /* Il <dialog> si centra con "margin: auto" + "inset: 0" (stile del browser). Il reset globale di style.css
+     (* { margin: 0 }) cancellava il margine e la finestra finiva in alto a sinistra: li ridichiaro qui. */
+  position: fixed; inset: 0; margin: auto;
 }
 .lightbox[open] { animation: pop var(--t) var(--ease); }
 .lightbox::backdrop {
